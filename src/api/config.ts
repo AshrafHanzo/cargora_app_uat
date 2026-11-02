@@ -32,6 +32,17 @@ export const API_BASE_URL: string =
   process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, "") ?? ENVIRONMENTS[ACTIVE];
 
 /** Shown on the Profile screen, so it is always possible to tell which Cargora the numbers
- *  on screen came from without reading the build. */
+ *  on screen came from without reading the build.
+ *
+ *  Worked out from the URL that was actually resolved, NOT from whether the env var happens
+ *  to be set. The two are not the same thing: every APK EAS builds sets EXPO_PUBLIC_API_URL
+ *  from its profile, so asking "was the variable set?" labelled a real production build
+ *  "Custom" - and Profile paints Custom in the quiet blue badge rather than the red one that
+ *  exists to say "these are live customs filings". The release that most needed the warning
+ *  was the one guaranteed not to show it. */
 export const API_LABEL: string =
-  process.env.EXPO_PUBLIC_API_URL ? "Custom" : ACTIVE === "uat" ? "UAT" : "Production";
+  API_BASE_URL === ENVIRONMENTS.production
+    ? "Production"
+    : API_BASE_URL === ENVIRONMENTS.uat
+      ? "UAT"
+      : "Custom";
