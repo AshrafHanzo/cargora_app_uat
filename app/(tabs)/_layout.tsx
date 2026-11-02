@@ -1,5 +1,8 @@
 /**
- * The bottom navigation: Dashboard, Usage, Reports, Profile.
+ * The bottom navigation: Usage, Dashboard, Reports, Profile.
+ *
+ * Usage is first, and is the `index` route, because expo-router opens the app on the tab
+ * named index. The screens are declared below in the order they appear in the bar.
  *
  * The icons are drawn as small SVGs rather than pulled from an icon font. One dependency
  * fewer, they take the theme's colours directly, and four shapes is less code than the
@@ -8,6 +11,7 @@
 import { Tabs } from "expo-router";
 import React from "react";
 import { StyleSheet } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path, Rect } from "react-native-svg";
 
 import { typography, useTheme } from "../../src/theme";
@@ -69,8 +73,23 @@ function ProfileIcon({ color, focused }: IconProps) {
   );
 }
 
+// The bar itself, before anything the phone reserves at the bottom is added to it.
+const TAB_BAR_HEIGHT = 62;
+const TAB_BAR_PADDING = 6;
+
 export default function TabsLayout() {
   const t = useTheme();
+  // app.json sets edgeToEdgeEnabled, so Android draws this app UNDERNEATH the system
+  // navigation bar. On a phone with the old three-button navigation - back, home, recents -
+  // that bar is a real strip of screen, and a tab bar with a fixed height ends up behind
+  // it: the icons are drawn, the labels are clipped, and a tap on Usage or Dashboard goes
+  // to the system instead of to the app. A phone using gesture navigation reserves only a
+  // few points for the home indicator, which is why this never showed up there.
+  //
+  // insets.bottom is however much THIS phone is holding back, so the bar grows by exactly
+  // that and its contents stay above the line. It is 0 where nothing is reserved, leaving
+  // the bar at the height it has always been.
+  const insets = useSafeAreaInsets();
   return (
     <Tabs
       screenOptions={{
@@ -81,20 +100,20 @@ export default function TabsLayout() {
           backgroundColor: t.bgElevated,
           borderTopColor: t.border,
           borderTopWidth: StyleSheet.hairlineWidth,
-          height: 62,
-          paddingTop: 6,
-          paddingBottom: 6,
+          height: TAB_BAR_HEIGHT + insets.bottom,
+          paddingTop: TAB_BAR_PADDING,
+          paddingBottom: TAB_BAR_PADDING + insets.bottom,
         },
         tabBarLabelStyle: { ...typography.label, letterSpacing: 0.2, textTransform: "none" },
       }}
     >
       <Tabs.Screen
         name="index"
-        options={{ title: "Dashboard", tabBarIcon: ({ color, focused }) => <DashboardIcon color={String(color)} focused={focused} /> }}
+        options={{ title: "Usage", tabBarIcon: ({ color, focused }) => <UsageIcon color={String(color)} focused={focused} /> }}
       />
       <Tabs.Screen
-        name="usage"
-        options={{ title: "Usage", tabBarIcon: ({ color, focused }) => <UsageIcon color={String(color)} focused={focused} /> }}
+        name="dashboard"
+        options={{ title: "Dashboard", tabBarIcon: ({ color, focused }) => <DashboardIcon color={String(color)} focused={focused} /> }}
       />
       <Tabs.Screen
         name="reports"

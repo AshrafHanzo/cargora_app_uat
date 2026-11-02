@@ -8,6 +8,11 @@
  *
  * Doing this here rather than in each screen means there is exactly one redirect rule to
  * reason about. Screens never guard themselves.
+ *
+ * What this must NOT do is treat /modes as a screen nobody may sit on once the choice is
+ * made. It is also reachable deliberately, from Profile's "Change what I watch", and a
+ * blanket "send anyone on /modes to the tabs" closed it the instant it opened - the button
+ * looked like it did nothing but drop you on the Dashboard. Only /login is a dead end.
  */
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -46,7 +51,9 @@ function Gate() {
       if (!onModes) router.replace("/modes");
       return;
     }
-    if (onLogin || onModes) router.replace("/");
+    // Deliberately NOT `|| onModes`: see the note at the top of this file. The picker
+    // sends itself away when it is saved, which is the only moment it should close.
+    if (onLogin) router.replace("/");
   }, [status, hasChosenModes, identity, segments, router]);
 
   if (status === "loading") {

@@ -9,7 +9,7 @@
  * again on every request, so this screen is a convenience rather than a security boundary.
  */
 import { useRouter } from "expo-router";
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -32,6 +32,11 @@ export default function ModesScreen() {
   );
   const [saving, setSaving] = useState(false);
 
+  // Captured on the first render, before saving flips hasChosenModes: it decides where
+  // saving leads. On the first run this screen IS the way in, so it hands over to the app.
+  // Opened from Profile it is a detour, and a detour should put you back where you were.
+  const firstRun = useRef(!hasChosenModes);
+
   const allSelected = picked.length === allowed.length && allowed.length > 0;
 
   function toggle(mode: string) {
@@ -48,7 +53,8 @@ export default function ModesScreen() {
     // to the four that happened to exist on the day the choice was made.
     await setModes(allSelected ? [] : picked);
     setSaving(false);
-    router.replace("/");
+    if (!firstRun.current && router.canGoBack()) router.back();
+    else router.replace("/");
   }
 
   const subtitle = useMemo(

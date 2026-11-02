@@ -32,7 +32,18 @@ export type ModeCount = {
 export type UserCount = {
   user_id: string | null;
   name: string;
+  /** Finished in the period. */
   completed: number;
+  /** Put in during the period, whatever state they reached. Not a superset of `completed`:
+   *  a job created last month and finished this one counts as completed here and as a job
+   *  in the month it arrived, so clearing a backlog can leave completed above jobs.
+   *
+   *  Optional because the phone and the server ship separately: this app talks to whatever
+   *  Cargora it is pointed at, including one deployed before this field existed, and a
+   *  table reading "NaN" is a worse answer than one reading 0. */
+  jobs?: number;
+  /** Share of the period's completions, 0-100. The Dashboard's top-three bars use it; the
+   *  Usage table shows counts instead. */
   share_pct: number;
 };
 
