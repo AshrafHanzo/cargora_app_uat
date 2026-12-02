@@ -26,7 +26,8 @@ import React, {
 
 import { API_BASE_URL } from "../api/config";
 import {
-  ApiError, clearTokens, loadTokens, saveTokens, setSessionLostHandler,
+  ApiError, SessionExpired, clearTokens, forgetSavedPassword, loadTokens, loginRequest,
+  saveCredentials, setSessionLostHandler, silentReLogin,
 } from "../api/client";
 import { AppIdentity, managerApi } from "../api/manager";
 
@@ -44,7 +45,9 @@ type AuthValue = {
   selectedModes: string[];
   /** False until the user has been through the mode picker once. */
   hasChosenModes: boolean;
-  signIn: (email: string, password: string) => Promise<void>;
+  /** remember: keep the password in the secure store so the app can sign itself back in.
+   *  Defaults to true - staying signed in until Sign out is the point of this app. */
+  signIn: (email: string, password: string, remember?: boolean) => Promise<void>;
   signOut: () => Promise<void>;
   setModes: (modes: string[]) => Promise<void>;
   /** Re-reads /me, so a change an administrator makes to the allowed modes lands on the
@@ -55,6 +58,27 @@ type AuthValue = {
 const AuthContext = createContext<AuthValue | null>(null);
 
 const modesKey = (userId: string) => `cargora.modes.${userId}`;
+
+/** The last /me answer. Lets the app open on its own screens with no signal, instead of
+ *  dropping to the login screen just because the server could not be asked who this is. It
+ *  holds nothing secret (name, company, allowed modes); the server still checks every call. */
+const IDENTITY_KEY = "cargora.identity";
+
+async function cacheIdentity(who: AppIdentity | null) {
+  try {
+    if (who) await AsyncStorage.setItem(IDENTITY_KEY, JSON.stringify(who));
+    else await AsyncStorage.removeItem(IDENTITY_KEY);
+  } catch { /* a cache */ }
+}
+
+async function cachedIdentity(): Promise<AppIdentity | null> {
+  try {
+    const raw = await AsyncStorage.getItem(IDENTITY_KEY);
+    return raw ? (JSON.parse(raw) as AppIdentity) : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * What a phone remembers about its owner's choice.
@@ -122,30 +146,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const enter = useCallback(async (who: AppIdentity) => {
+    if (!mounted.current) return;
+    setIdentity(who);
+    await loadModePreference(who);
+    if (mounted.current) setStatus("signedIn");
+  }, [loadModePreference]);
+
   const bootstrap = useCallback(async () => {
-    const tokens = await loadTokens();
+    // The ONLY ways back to the login screen from here are: the user tapped Sign out, or the
+    // server rejected both the session and the saved password. No signal, a slow server or a
+    // long time since the app was last opened are not among them.
+    let tokens = await loadTokens();
+    if (!tokens) {
+      const again = await silentReLogin();
+      if (again === "ok") tokens = await loadTokens();
+      else if (again === "offline") {
+        const cached = await cachedIdentity();
+        if (cached) { await enter(cached); return; }
+      }
+    }
     if (!tokens) {
       if (mounted.current) setStatus("signedOut");
       return;
     }
     try {
       const who = await managerApi.me();
-      if (!mounted.current) return;
-      setIdentity(who);
-      await loadModePreference(who);
-      if (mounted.current) setStatus("signedIn");
+      await cacheIdentity(who);
+      await enter(who);
     } catch (error) {
-      // Offline on launch is NOT a reason to sign someone out - their token may be perfectly
-      // good. Only an actual rejection by the server is.
+      // request() has already tried a refresh and the saved password by the time anything
+      // reaches here, so SessionExpired really is the end of the session.
       const status = error instanceof ApiError ? error.status : 0;
-      if (status === 401 || status === 403) {
+      if (error instanceof SessionExpired || status === 401 || status === 403) {
         await clearTokens();
+        await cacheIdentity(null);
         if (mounted.current) setStatus("signedOut");
-      } else if (mounted.current) {
-        setStatus("signedOut");
+        return;
       }
+      // Offline or the server is having a moment: open on what we knew last time.
+      const cached = await cachedIdentity();
+      if (cached) await enter(cached);
+      else if (mounted.current) setStatus("signedOut");
     }
-  }, [loadModePreference]);
+  }, [enter]);
 
   useEffect(() => { void bootstrap(); }, [bootstrap]);
 
@@ -162,41 +206,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => setSessionLostHandler(null);
   }, []);
 
-  const signIn = useCallback(async (email: string, password: string) => {
-    const response = await fetch(`${API_BASE_URL}/auth/login`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Requested-With": "XMLHttpRequest",
-      },
-      // token_response is what makes the server hand back the pair in the body instead of
-      // relying on cookies this app cannot keep.
-      body: JSON.stringify({ email: email.trim(), password, token_response: true }),
-    }).catch(() => {
-      throw new ApiError(0, "Can't reach Cargora. Check your connection and try again.");
-    });
-
-    if (!response.ok) {
-      let message = "Sign in failed. Please try again.";
-      if (response.status === 401) message = "That email or password is not right.";
-      else {
-        try {
-          const body = await response.json();
-          if (typeof body?.detail === "string") message = body.detail;
-        } catch { /* keep the generic message */ }
-      }
-      throw new ApiError(response.status, message);
-    }
-
-    const body = (await response.json()) as {
-      tokens?: { access_token: string; refresh_token: string };
-      user?: { role?: string };
-    };
-    if (!body.tokens) {
-      throw new ApiError(500, "The server did not return a session. Please tell support.");
-    }
-    await saveTokens(body.tokens.access_token, body.tokens.refresh_token);
+  const signIn = useCallback(async (email: string, password: string, remember = true) => {
+    const body = await loginRequest(email, password);
 
     // Said here rather than letting /me fail with a bare 403: an operator typing their own
     // perfectly valid password deserves to know WHY this app will not let them in.
@@ -207,13 +218,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         "This app is for manager logins. Your account signs in on the Cargora website instead.",
       );
     }
+    await saveCredentials(email, password, remember);
 
     const who = await managerApi.me();
-    if (!mounted.current) return;
-    setIdentity(who);
-    await loadModePreference(who);
-    if (mounted.current) setStatus("signedIn");
-  }, [loadModePreference]);
+    await cacheIdentity(who);
+    await enter(who);
+  }, [enter]);
 
   const signOut = useCallback(async () => {
     const tokens = await loadTokens();
@@ -232,6 +242,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch { /* signing out locally still has to work offline */ }
     }
     await clearTokens();
+    // A deliberate sign out: forget the password too, or the app would sign itself straight
+    // back in on the next launch. The email stays so the form is already half filled in.
+    await forgetSavedPassword();
+    await cacheIdentity(null);
     if (!mounted.current) return;
     setIdentity(null);
     setSelectedModes([]);
@@ -263,6 +277,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const who = await managerApi.me();
       if (!mounted.current) return;
       setIdentity(who);
+      await cacheIdentity(who);
       await loadModePreference(who);
     } catch { /* keep what we have */ }
   }, [identity, loadModePreference]);

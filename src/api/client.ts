@@ -8,7 +8,7 @@
  * sends `Authorization: Bearer`. They live in expo-secure-store (Keychain on iOS, encrypted
  * SharedPreferences on Android), never in AsyncStorage, which is plain text on disk.
  *
- * REFRESH. The access token lasts an hour. Rather than make every screen handle a 401, a
+ * REFRESH. The access token lasts 15 minutes. Rather than make every screen handle a 401, a
  * failed call refreshes once and retries itself, and the screen never knows. Only ONE
  * refresh can be in flight at a time (see `refreshing`) - the dashboard fires several
  * requests at once on launch, and without that lock each 401 would start its own refresh,
@@ -26,6 +26,12 @@ import { API_BASE_URL } from "./config";
 
 const ACCESS_KEY = "cargora.access_token";
 const REFRESH_KEY = "cargora.refresh_token";
+// "Remember me". The email always (so the form is filled in next time); the password only
+// while Remember me is on. Both in the secure store, never AsyncStorage. The password is
+// what lets the app sign itself back in if the server ever ends the session - so a manager
+// only ever sees the login screen after tapping Sign out.
+const EMAIL_KEY = "cargora.saved_email";
+const PASSWORD_KEY = "cargora.saved_password";
 
 export class ApiError extends Error {
   status: number;
@@ -91,6 +97,99 @@ export async function clearTokens(): Promise<void> {
   }
 }
 
+export type SavedCredentials = { email: string; password: string | null };
+
+export async function loadSavedCredentials(): Promise<SavedCredentials> {
+  try {
+    const [email, password] = await Promise.all([
+      SecureStore.getItemAsync(EMAIL_KEY),
+      SecureStore.getItemAsync(PASSWORD_KEY),
+    ]);
+    return { email: email ?? "", password: password || null };
+  } catch {
+    return { email: "", password: null };
+  }
+}
+
+export async function saveCredentials(email: string, password: string, remember: boolean) {
+  try {
+    await SecureStore.setItemAsync(EMAIL_KEY, email.trim());
+    if (remember) await SecureStore.setItemAsync(PASSWORD_KEY, password);
+    else await SecureStore.deleteItemAsync(PASSWORD_KEY);
+  } catch { /* remembering is a convenience - signing in still worked */ }
+}
+
+/** Sign out forgets the password (so the app cannot sign itself back in) but keeps the
+ *  email, so the form is half filled in next time. */
+export async function forgetSavedPassword() {
+  try { await SecureStore.deleteItemAsync(PASSWORD_KEY); } catch { /* already gone */ }
+}
+
+const OFFLINE_MESSAGE = "Can't reach Cargora. Check your connection and try again.";
+
+export type LoginResult = { user?: { role?: string } };
+
+/** POST /auth/login asking for the token pair in the body, and stores it. Throws ApiError:
+ *  status 0 when the server cannot be reached, otherwise the server's own status. */
+export async function loginRequest(email: string, password: string): Promise<LoginResult> {
+  const response = await fetch(`${API_BASE_URL}/auth/login`, {
+    method: "POST",
+    headers: headers(),
+    // token_response is what makes the server hand back the pair in the body instead of
+    // relying on cookies this app cannot keep - and what earns the long app session.
+    body: JSON.stringify({ email: email.trim(), password, token_response: true }),
+  }).catch(() => {
+    throw new ApiError(0, OFFLINE_MESSAGE);
+  });
+
+  if (!response.ok) {
+    let message = "Sign in failed. Please try again.";
+    if (response.status === 401) message = "That email or password is not right.";
+    else {
+      try {
+        const body = await response.json();
+        if (typeof body?.detail === "string") message = body.detail;
+      } catch { /* keep the generic message */ }
+    }
+    throw new ApiError(response.status, message);
+  }
+
+  const body = (await response.json()) as {
+    tokens?: { access_token: string; refresh_token: string };
+    user?: { role?: string };
+  };
+  if (!body.tokens) {
+    throw new ApiError(500, "The server did not return a session. Please tell support.");
+  }
+  await saveTokens(body.tokens.access_token, body.tokens.refresh_token);
+  return body;
+}
+
+/**
+ * The session is gone server-side but Remember me is on: sign in again with the saved
+ * password, without showing anything. "offline" means try again later and keep the user
+ * signed in; "failed" means they really do have to type the password again.
+ */
+export async function silentReLogin(): Promise<"ok" | "offline" | "failed"> {
+  const saved = await loadSavedCredentials();
+  if (!saved.email || !saved.password) return "failed";
+  try {
+    const body = await loginRequest(saved.email, saved.password);
+    if (body.user?.role && body.user.role !== "app_manager") {
+      await clearTokens();
+      return "failed";
+    }
+    return "ok";
+  } catch (error) {
+    const status = error instanceof ApiError ? error.status : 0;
+    if (status === 0 || status >= 500) return "offline";
+    // 401/403: the password was changed on the website, or the login was disabled. Forget
+    // it so the app does not keep trying it.
+    await forgetSavedPassword();
+    return "failed";
+  }
+}
+
 /** Set by the auth layer so a dead session can bounce the user to the sign-in screen from
  *  anywhere, without this file importing navigation and creating a cycle. */
 let onSessionLost: (() => void) | null = null;
@@ -128,36 +227,57 @@ function headers(token?: string | null): Record<string, string> {
 }
 
 /** One refresh at a time. Everyone who hits a 401 while a refresh is running waits on the
- *  SAME promise instead of starting another. */
-let refreshing: Promise<Tokens | null> | null = null;
+ *  SAME promise instead of starting another.
+ *
+ *  "offline" and "rejected" are deliberately different answers. No signal is not a dead
+ *  session: treating a failed network call as one signed managers out for being on a train
+ *  at the moment the access token happened to expire. */
+type RenewOutcome = "ok" | "offline" | "rejected";
+let refreshing: Promise<RenewOutcome> | null = null;
 
-async function refreshTokens(): Promise<Tokens | null> {
+async function refreshTokens(): Promise<RenewOutcome> {
   if (refreshing) return refreshing;
-  refreshing = (async () => {
+  refreshing = (async (): Promise<RenewOutcome> => {
     const current = await loadTokens();
-    if (!current) return null;
+    if (!current) return "rejected";
+    let response: Response;
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+      response = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: "POST",
         headers: headers(),
         body: JSON.stringify({ refresh_token: current.refresh, token_response: true }),
       });
-      if (!response.ok) return null;
+    } catch {
+      return "offline";
+    }
+    if (response.status >= 500) return "offline";
+    if (!response.ok) return "rejected";
+    try {
       const body = (await response.json()) as {
         tokens?: { access_token: string; refresh_token: string };
       };
-      if (!body.tokens) return null;
+      if (!body.tokens) return "rejected";
       await saveTokens(body.tokens.access_token, body.tokens.refresh_token);
-      return { access: body.tokens.access_token, refresh: body.tokens.refresh_token };
+      return "ok";
     } catch {
-      // Offline, or the server is down. NOT a dead session - returning null here would sign
-      // the user out for being on a train, so the caller distinguishes the two.
-      return null;
-    } finally {
-      refreshing = null;
+      return "offline";
     }
-  })();
+  })().finally(() => { refreshing = null; });
   return refreshing;
+}
+
+/** Refresh, and if the server has really ended the session, sign in again with the saved
+ *  password. Shared, so a burst of 401s on launch causes one re-login, not several. */
+let renewing: Promise<RenewOutcome> | null = null;
+export function renewSession(): Promise<RenewOutcome> {
+  if (renewing) return renewing;
+  renewing = (async (): Promise<RenewOutcome> => {
+    const outcome = await refreshTokens();
+    if (outcome !== "rejected") return outcome;
+    const again = await silentReLogin();
+    return again === "ok" ? "ok" : again === "offline" ? "offline" : "rejected";
+  })().finally(() => { renewing = null; });
+  return renewing;
 }
 
 type RequestOptions = {
@@ -195,12 +315,16 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     });
   } catch (error) {
     if ((error as Error)?.name === "AbortError") throw error;
-    throw new ApiError(0, "Can't reach Cargora. Check your connection and try again.");
+    throw new ApiError(0, OFFLINE_MESSAGE);
   }
 
   if (response.status === 401 && !options.retry) {
-    const renewed = await refreshTokens();
-    if (renewed) return request<T>(path, { ...options, retry: true });
+    const outcome = await renewSession();
+    if (outcome === "ok") return request<T>(path, { ...options, retry: true });
+    if (outcome === "offline") {
+      // Keep the tokens and the signed-in screens; the next pull-to-refresh tries again.
+      throw new ApiError(0, OFFLINE_MESSAGE);
+    }
     await clearTokens();
     onSessionLost?.();
     throw new SessionExpired();

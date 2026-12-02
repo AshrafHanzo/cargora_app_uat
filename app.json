@@ -2,7 +2,7 @@
   "expo": {
     "name": "Cargora Manager",
     "slug": "cargora-manager",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -19,14 +19,16 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "ai.axioralabs.cargora.manager",
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "versionCode": 2
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-updates"
     ],
     "scheme": "cargoramanager",
     "newArchEnabled": true,
@@ -41,6 +43,14 @@
         "projectId": "b9f9c05f-4bfd-4450-bb3d-99e653ec3472"
       }
     },
-    "owner": "ashraf_damzz"
+    "owner": "ashraf_damzz",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/b9f9c05f-4bfd-4450-bb3d-99e653ec3472",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
   }
 }

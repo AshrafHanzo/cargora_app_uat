@@ -22,6 +22,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { AuthProvider, useAuth } from "../src/auth/AuthContext";
+import { useOtaUpdates } from "../src/hooks/useOtaUpdates";
 import { useTheme } from "../src/theme";
 
 function Gate() {
@@ -74,6 +75,7 @@ function Gate() {
 }
 
 export default function RootLayout() {
+  useOtaUpdates();
   const t = useTheme();
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

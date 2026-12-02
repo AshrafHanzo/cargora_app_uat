@@ -11,6 +11,8 @@
  *    cargora.axioralabs.ai    -> 163.128.112.16  (production, the `prod` branch)
  * so pointing at production also means its database, its jobs and its customers.
  */
+import * as Updates from "expo-updates";
+
 export const ENVIRONMENTS = {
   uat: "https://cargoradev.axioralabs.ai/api/v1",
   production: "https://cargora.axioralabs.ai/api/v1",
@@ -28,8 +30,24 @@ export const ACTIVE: EnvironmentName = "uat";
  *
  * Use the machine's LAN address, never localhost - on a phone, localhost is the phone.
  */
-export const API_BASE_URL: string =
-  process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, "") ?? ENVIRONMENTS[ACTIVE];
+export const API_BASE_URL: string = resolveApiBaseUrl();
+
+/**
+ * The installed build's update CHANNEL decides the server, ahead of the env var.
+ *
+ * Why: EXPO_PUBLIC_API_URL is baked into the JavaScript when it is bundled. An APK build
+ * reads it from its eas.json profile - but an over-the-air `eas update` does NOT read build
+ * profiles, so an update published without the variable would quietly fall back to ACTIVE
+ * ("uat") and point every production phone at the UAT server. The channel is fixed in the
+ * APK itself (eas.json "channel"), so it cannot drift that way.
+ */
+function resolveApiBaseUrl(): string {
+  const channel = Updates.channel;
+  if (channel === "production") return ENVIRONMENTS.production;
+  if (channel === "uat") return ENVIRONMENTS.uat;
+  // Dev client / Expo Go: no channel. The env var (a LAN backend) or ACTIVE applies.
+  return process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, "") ?? ENVIRONMENTS[ACTIVE];
+}
 
 /** Shown on the Profile screen, so it is always possible to tell which Cargora the numbers
  *  on screen came from without reading the build.
